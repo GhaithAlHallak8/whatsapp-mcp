@@ -10,7 +10,9 @@ import (
 	"os/signal"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
 
 	_ "github.com/mattn/go-sqlite3"
 	"github.com/mdp/qrterminal"
@@ -34,6 +36,10 @@ var forwardSelfMessages = getEnvBool("FORWARD_SELF", true)
 func autoDownloadMediaEnabled() bool {
 	return getEnvBool("WHATSAPP_AUTO_DOWNLOAD_MEDIA", true)
 }
+
+// CLI flag: link with a phone-number pairing code instead of a QR code.
+var pairPhoneFlag = flag.String("pair-phone", "",
+	"link with a phone-number pairing code instead of a QR code: the account's number in international format, digits only. Env: WHATSAPP_PAIR_PHONE")
 
 // CLI flag: request a full history sync at pair time.
 // Only meaningful on a fresh pair (whatsapp.db deleted). See the usage block
@@ -292,6 +298,76 @@ func main() {
 	connection.preparePairing = func() { connection.replaceDeletedClient(container.NewDevice, registerEvents) }
 	if info, err := os.Stdout.Stat(); err == nil && info.Mode()&os.ModeCharDevice != 0 {
 		connection.renderQR = func(code string) { qrterminal.GenerateHalfBlock(code, qrterminal.L, os.Stdout) }
+	}
+
+	// Optional: link with WhatsApp's "Link with phone number instead" 8-character code
+	// instead of scanning a QR, e.g. when the bridge runs on the same phone as WhatsApp.
+	pairPhone := strings.TrimSpace(*pairPhoneFlag)
+	if pairPhone == "" {
+		pairPhone = strings.TrimSpace(os.Getenv("WHATSAPP_PAIR_PHONE"))
+	}
+	pairPhone = strings.TrimPrefix(pairPhone, "+")
+	if pairPhone != "" {
+		// One code per linking attempt: a second request would invalidate the code the
+		// user is typing. A failed request is retried on the next QR refresh (~20s).
+		var pairMu sync.Mutex
+		var pairRequested bool
+		var pairCode string
+		var pairAttempt int // stale results from an earlier attempt are ignored
+		prepare := connection.preparePairing
+		connection.preparePairing = func() {
+			if prepare != nil {
+				prepare()
+			}
+			pairMu.Lock()
+			pairRequested, pairCode = false, ""
+			pairAttempt++
+			pairMu.Unlock()
+		}
+		showQR := connection.renderQR
+		connection.renderQR = func(code string) {
+			pairMu.Lock()
+			request := !pairRequested
+			pairRequested = true
+			haveCode := pairCode != ""
+			attempt := pairAttempt
+			pairMu.Unlock()
+			if !haveCode && showQR != nil {
+				// Keep the QR as a fallback until a code exists; afterwards don't let QR
+				// redraws scroll the code off a small (phone) terminal.
+				showQR(code)
+			}
+			if !request {
+				return
+			}
+			// whatsmeow can only issue a code after the first QR event of an attempt.
+			go func() {
+				ctx := connection.ctx
+				code, err := connection.client.Load().PairPhone(ctx, pairPhone, true, whatsmeow.PairClientChrome, "Chrome (Linux)")
+				if ctx.Err() != nil {
+					return // bridge shutting down
+				}
+				pairMu.Lock()
+				defer pairMu.Unlock()
+				if attempt != pairAttempt {
+					return // a newer linking attempt has started; this code is useless
+				}
+				if err != nil {
+					pairRequested = false
+					fmt.Printf("\nPairing code request failed (retrying with the next QR refresh): %v\n", err)
+					return
+				}
+				pairCode = code
+				msg := fmt.Sprintf("Enter pairing code %s in WhatsApp → Linked Devices → Link a Device → Link with phone number instead.", code)
+				fmt.Printf("\nWhatsApp pairing code: %s\n%s\n", code, msg)
+				connection.mu.Lock()
+				if connection.status.State == "pairing" {
+					connection.status.Message = msg
+					connection.status.UpdatedAt = time.Now().UTC()
+				}
+				connection.mu.Unlock()
+			}()
+		}
 	}
 
 	// Setup event handling for messages and history sync
