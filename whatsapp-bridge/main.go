@@ -123,11 +123,18 @@ func renderPairingQRCodes(qrChan <-chan whatsmeow.QRChannelItem, w io.Writer, re
 	return pairingQRChannelClosed
 }
 
+func resolveLogLevel(raw string) string {
+	switch level := strings.ToUpper(strings.TrimSpace(raw)); level {
+	case "DEBUG", "INFO", "WARN", "ERROR":
+		return level
+	}
+	return "INFO"
+}
+
 func main() {
 	flag.Parse()
 
-	// Set up logger with DEBUG level for more detailed logging
-	logger := waLog.Stdout("Client", "DEBUG", true)
+	logger := waLog.Stdout("Client", resolveLogLevel(os.Getenv("WHATSAPP_LOG_LEVEL")), true)
 	logger.Infof("Starting WhatsApp client...")
 
 	logger.Infof("%s", webhookStartupMessage(forwardSelfMessages))
