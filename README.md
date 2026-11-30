@@ -546,6 +546,9 @@ Copy `.env.example` to `.env` and configure as needed:
 | `WHATSAPP_MEDIA_ROOTS` | `~/.local/share/whatsapp-mcp/outbox`     | Path-list of directories allowed for outbound media files |
 | `WHATSAPP_DEVICE_NAME` | `whatsmeow` (whatsmeow default)          | Label shown for this connection under WhatsApp > Linked Devices. Set to a recognisable name. Applies at pair time only (re-pair to change) |
 | `WHATSAPP_LOG_LEVEL` | `INFO` | Bridge log verbosity: `DEBUG`, `INFO`, `WARN` or `ERROR`. `DEBUG` logs every WhatsApp stanza, including sender names and numbers. Message text is never logged. |
+| `WHATSAPP_HISTORY`     | `disk` | Message history storage (same as `--history`): `disk`, `memory` (RAM only, never written), or `encrypted` (AES-256-GCM at rest). See [Where runtime data is stored](#where-runtime-data-is-stored) |
+| `WHATSAPP_HISTORY_KEY` | unset | Passphrase for `encrypted` history (PBKDF2-SHA256). Unset: a random key file is used (see below) |
+| `WHATSAPP_HISTORY_KEY_FILE` | `<user config dir>/whatsapp-mcp/history.key` | Location of the random key for `encrypted` history when no passphrase is set; kept outside `store/` |
 | `WHATSAPP_MCP_TRANSPORT` | `stdio`                                | MCP transport to serve clients: `stdio`, `http`, or `sse` |
 | `WHATSAPP_MCP_HOST`    | `127.0.0.1`                              | Bind address for the `http`/`sse` transports |
 | `WHATSAPP_MCP_PORT`    | `8000`                                   | Port for the `http`/`sse` transports |
@@ -684,8 +687,42 @@ store contains:
 | `messages.db` | locally synced chat and message history |
 | `<chat_jid>/` | downloaded images, voice notes, documents, and other media |
 | `.bridge-token` | the generated REST API bearer token, unless supplied through the environment |
+| `messages.db.enc` | message history when `--history=encrypted` (replaces `messages.db`) |
 
-The application does not encrypt these files at rest. Anyone who can read
+#### Message history modes
+
+`--history` (or `WHATSAPP_HISTORY`) controls how `messages.db` is kept:
+
+- **`disk`** (default) — a plain SQLite file, as before.
+- **`memory`** — history lives only in RAM. Nothing is written to disk and it is
+  gone when the bridge stops. The bridge's REST features keep working while it runs.
+- **`encrypted`** — history lives in RAM and is saved to `messages.db.enc` with
+  AES-256-GCM every minute when something changed, and on shutdown (a crash or
+  `kill -9` can lose up to a minute). An existing plaintext `messages.db` is
+  imported on first start and deleted once the encrypted copy is safely on disk.
+
+Encryption key: `WHATSAPP_HISTORY_KEY` (a passphrase) if set; otherwise a random
+key created at `<user config dir>/whatsapp-mcp/history.key` (override with
+`WHATSAPP_HISTORY_KEY_FILE`). It lives outside `store/`, so a copy of `store/`
+alone can't be decrypted — keep the key out of the same backup, and keep it:
+without it `messages.db.enc` can't be read. Setting `WHATSAPP_HISTORY_KEY` later
+re-encrypts the history with the passphrase and removes the key file. The key
+does not protect against an attacker who can read the bridge user's files.
+
+Limits and caveats:
+
+- `memory` and `encrypted` keep the whole history in RAM; SQLite caps an
+  in-memory database at 1 GiB, and the bridge refuses to load a history close to
+  that. Use `disk` for very large histories (e.g. after `--full-history-pair`).
+- The MCP server reads `messages.db` directly, so its history/read tools need
+  `disk`. In the other modes it either finds no database or — if an old
+  `messages.db` is still there — a stale copy; the bridge warns about leftovers.
+- Switching from `encrypted` back to `disk` starts a new, empty `messages.db`;
+  the bridge warns that `messages.db.enc` exists but is not loaded.
+- These modes cover message history only — `whatsapp.db` (session credentials)
+  and downloaded media are unchanged.
+
+Apart from `--history=encrypted`, the application does not encrypt these files at rest. Anyone who can read
 `whatsapp.db` can obtain the linked-device credentials. Moving the store does
 not automatically tighten permissions on existing files; check the destination's
 access permissions as part of the move. An encrypted volume adds protection
@@ -875,6 +912,7 @@ message DBs, media, and `.bridge-token`. Logs are left in
 
 | Flag                  | Default | Description                                                                                                                                                                                                                                                       |
 | --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--history`           | `disk`  | Message history storage: `disk` (plain `messages.db`), `memory` (RAM only — nothing written, lost on exit), or `encrypted` (RAM while running, saved as AES-256-GCM `messages.db.enc`). Env: `WHATSAPP_HISTORY`. The MCP server's read tools need `disk`. |
 | `--full-history-pair` | `false` | Request full history at pair time. Only takes effect on a fresh pair (no existing `whatsapp.db`); no-op for already-paired sessions. The phone ultimately decides the actual history window sent — see [Requesting full history](#requesting-full-history) below. |
 
 ### Requesting full history
