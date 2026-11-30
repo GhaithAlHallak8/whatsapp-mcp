@@ -546,6 +546,7 @@ Copy `.env.example` to `.env` and configure as needed:
 | `WHATSAPP_MEDIA_ROOTS` | `~/.local/share/whatsapp-mcp/outbox`     | Path-list of directories allowed for outbound media files |
 | `WHATSAPP_DEVICE_NAME` | `whatsmeow` (whatsmeow default)          | Label shown for this connection under WhatsApp > Linked Devices. Set to a recognisable name. Applies at pair time only (re-pair to change) |
 | `WHATSAPP_LOG_LEVEL` | `INFO` | Bridge log verbosity: `DEBUG`, `INFO`, `WARN` or `ERROR`. `DEBUG` logs every WhatsApp stanza, including sender names and numbers. Message text is never logged. |
+| `WHATSAPP_PAIR_PHONE`  | unset | Link with a phone-number pairing code instead of a QR code (same as `--pair-phone`). The account's number in international format, digits only. Only used while linking |
 | `WHATSAPP_MCP_TRANSPORT` | `stdio`                                | MCP transport to serve clients: `stdio`, `http`, or `sse` |
 | `WHATSAPP_MCP_HOST`    | `127.0.0.1`                              | Bind address for the `http`/`sse` transports |
 | `WHATSAPP_MCP_PORT`    | `8000`                                   | Port for the `http`/`sse` transports |
@@ -670,6 +671,17 @@ The authenticated bridge API remains available before linking:
 AutoHub displays this status and QR at `/ui/whatsapp`. From your phone, use
 WhatsApp **Linked Devices → Link a Device**. A healthy existing session reconnects
 without scanning a new QR.
+
+**Linking without a QR code.** When the QR can't be scanned — for example the
+bridge runs on the same phone as WhatsApp — start it with
+`--pair-phone=<number>` (or `WHATSAPP_PAIR_PHONE`), using the account's number in
+international format, digits only. The bridge prints an 8-character pairing code;
+enter it under **Linked Devices → Link a Device → Link with phone number
+instead**. WhatsApp may also show a notification to enter it. The code is also
+shown in the `message` of `GET /api/connection`. There is one code per linking
+attempt (about 2–3 minutes); for a new one, call `POST /api/connection/reconnect`
+or restart the bridge. If the request fails it is retried with the next QR
+refresh, and the terminal QR remains a fallback until a code is shown.
 
 ### Where runtime data is stored
 
@@ -875,6 +887,7 @@ message DBs, media, and `.bridge-token`. Logs are left in
 
 | Flag                  | Default | Description                                                                                                                                                                                                                                                       |
 | --------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--pair-phone`        | unset   | Link with WhatsApp's "Link with phone number instead" 8-character code instead of a QR code — useful when the bridge runs on the same phone as WhatsApp (e.g. Termux) or headless. Value: the account's number in international format, digits only (env: `WHATSAPP_PAIR_PHONE`). Only used while linking. |
 | `--full-history-pair` | `false` | Request full history at pair time. Only takes effect on a fresh pair (no existing `whatsapp.db`); no-op for already-paired sessions. The phone ultimately decides the actual history window sent — see [Requesting full history](#requesting-full-history) below. |
 
 ### Requesting full history
