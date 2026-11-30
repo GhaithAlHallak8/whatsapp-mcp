@@ -27,8 +27,9 @@ type Message struct {
 
 // Database handler for storing message history
 type MessageStore struct {
-	db   *sql.DB
-	waDB *sql.DB // whatsmeow's DB for contact name resolution fallback
+	db      *sql.DB
+	waDB    *sql.DB       // whatsmeow's DB for contact name resolution fallback
+	history *historyStore // non-nil for the memory and encrypted history modes
 }
 
 type ChatEphemeralSettings struct {
@@ -66,10 +67,17 @@ func NewMessageStore() (*MessageStore, error) {
 		return nil, fmt.Errorf("failed to create store directory: %v", err)
 	}
 
-	// Open SQLite database for messages
-	db, err := sql.Open("sqlite3", "file:store/messages.db?_foreign_keys=on")
+	// Open SQLite database for messages (on disk, in memory, or in memory + encrypted at rest)
+	mode, err := resolveHistoryMode(*historyModeFlag, os.Getenv("WHATSAPP_HISTORY"))
+	if err != nil {
+		return nil, err
+	}
+	db, history, err := openHistoryDB(mode)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open message database: %v", err)
+	}
+	if mode != historyModeDisk {
+		fmt.Printf("Message history mode: %s\n", mode)
 	}
 
 	// Create tables if they don't exist
@@ -121,6 +129,7 @@ func NewMessageStore() (*MessageStore, error) {
 		CREATE INDEX IF NOT EXISTS idx_messages_chat_jid ON messages(chat_jid);
 	`)
 	if err != nil {
+		_ = history.close()
 		_ = db.Close()
 		return nil, fmt.Errorf("failed to create tables: %v", err)
 	}
@@ -133,6 +142,7 @@ func NewMessageStore() (*MessageStore, error) {
 	}
 
 	if err := ensureMessageStoreSchema(db); err != nil {
+		_ = history.close()
 		_ = db.Close()
 		if waDB != nil {
 			_ = waDB.Close()
@@ -140,7 +150,16 @@ func NewMessageStore() (*MessageStore, error) {
 		return nil, err
 	}
 
-	return &MessageStore{db: db, waDB: waDB}, nil
+	if err := history.start(); err != nil {
+		_ = history.close()
+		_ = db.Close()
+		if waDB != nil {
+			_ = waDB.Close()
+		}
+		return nil, fmt.Errorf("failed to start %s history: %v", mode, err)
+	}
+
+	return &MessageStore{db: db, waDB: waDB, history: history}, nil
 }
 
 func openWhatsmeowContactsDB(path string) (*sql.DB, error) {
@@ -587,8 +606,16 @@ func (store *MessageStore) Close() error {
 	if store.waDB != nil {
 		waErr = store.waDB.Close()
 	}
+	// Final encrypted save happens before the database is closed.
+	histErr := store.history.close()
+	if histErr != nil {
+		fmt.Printf("Warning: final encrypted history save failed: %v\n", histErr)
+	}
 	if err := store.db.Close(); err != nil {
 		return err
+	}
+	if histErr != nil {
+		return histErr
 	}
 	return waErr
 }
