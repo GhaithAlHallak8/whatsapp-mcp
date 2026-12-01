@@ -235,7 +235,9 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 				logger.Warnf("Failed to store reaction: %v", err)
 			}
 			if shouldForward {
-				SendReactionWebhook(sender, chatJID, msg.Info.IsFromMe, msg.Info.ID, reactedToID, emoji)
+				payload := reactionWebhookPayload(sender, chatJID, msg.Info.IsFromMe, msg.Info.ID, reactedToID, emoji)
+				payload.ChatName, payload.SenderName = webhookDisplayNames(client, msg.Info, resolvedChat, resolvedSender, name)
+				sendWebhookPayload(payload)
 			}
 		}
 		return
@@ -357,15 +359,27 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	hasImage := mediaType == "image"
 
 	if shouldForward && (hasText || hasImage) {
-		if hasImage {
-			SendWebhookWithMedia(
-				sender, content, chatJID, msg.Info.IsFromMe,
-				quotedMessageId, quotedSender, quotedContent, quotedIsFromMe, mentionedJIDs,
-				msg.Info.ID, mediaType, imageMimeType, filename, imageDownloadPath,
-			)
-		} else {
-			SendWebhookWithMessageID(sender, content, chatJID, msg.Info.IsFromMe, quotedMessageId, quotedSender, quotedContent, quotedIsFromMe, mentionedJIDs, msg.Info.ID)
+		payload := WebhookPayload{
+			Sender:          sender,
+			Content:         content,
+			ChatJID:         chatJID,
+			IsFromMe:        msg.Info.IsFromMe,
+			QuotedMessageId: quotedMessageId,
+			QuotedSender:    quotedSender,
+			QuotedContent:   quotedContent,
+			QuotedIsFromMe:  quotedIsFromMe,
+			MentionedJIDs:   mentionedJIDs,
+			MessageID:       msg.Info.ID,
 		}
+		payload.ChatName, payload.SenderName = webhookDisplayNames(client, msg.Info, resolvedChat, resolvedSender, name)
+		localPath := ""
+		if hasImage {
+			payload.MediaType = mediaType
+			payload.MimeType = imageMimeType
+			payload.MediaFilename = filename
+			localPath = imageDownloadPath
+		}
+		sendMessageWebhook(payload, localPath)
 	}
 
 	if err == nil {
@@ -383,6 +397,45 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 			fmt.Printf("[%s] %s %s: %d chars\n", timestamp, direction, sender, len(content))
 		}
 	}
+}
+
+// webhookDisplayNames returns the chat and sender display names for a
+// webhook payload, or "" for a name that isn't known. chatName is the stored
+// or resolved chat name unless it is only a placeholder: a bare number (for
+// an @lid chat this can be the sender's phone) or "Group <id>". senderName is
+// the author's address-book name, else their push name; it is empty for our
+// own messages.
+func webhookDisplayNames(client *whatsmeow.Client, info types.MessageInfo, chat, sender types.JID, name string) (chatName, senderName string) {
+	if !isPlaceholderChatName(name, chat) && name != sender.User {
+		chatName = name
+	}
+	if info.IsFromMe {
+		return chatName, ""
+	}
+	var contact types.ContactInfo
+	if client != nil && client.Store != nil && client.Store.Contacts != nil {
+		for _, jid := range []types.JID{sender.ToNonAD(), info.Sender.ToNonAD()} {
+			if jid.IsEmpty() {
+				continue
+			}
+			c, err := client.Store.Contacts.GetContact(context.Background(), jid)
+			if err != nil || !c.Found {
+				continue
+			}
+			if c.FullName != "" {
+				return chatName, c.FullName
+			}
+			if contact.PushName == "" && contact.BusinessName == "" {
+				contact = c
+			}
+		}
+	}
+	for _, candidate := range []string{info.PushName, contact.PushName, contact.BusinessName} {
+		if candidate = strings.TrimSpace(candidate); candidate != "" {
+			return chatName, candidate
+		}
+	}
+	return chatName, ""
 }
 
 // isPlaceholderChatName reports whether name is one of the fallbacks GetChatName

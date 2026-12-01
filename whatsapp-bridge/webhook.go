@@ -61,6 +61,11 @@ type WebhookPayload struct {
 	QuotedContent   string   `json:"quotedContent,omitempty"`
 	QuotedIsFromMe  *bool    `json:"quotedIsFromMe,omitempty"`
 	MentionedJIDs   []string `json:"mentionedJids,omitempty"`
+	// Display names, empty when unknown. ChatName is the contact or group
+	// name; SenderName is the author's address-book name, else the name they
+	// set in WhatsApp (push name).
+	ChatName   string `json:"chatName,omitempty"`
+	SenderName string `json:"senderName,omitempty"`
 	// Media fields - populated when the message contains an image attachment
 	MessageID     string `json:"messageId,omitempty"`
 	MediaType     string `json:"mediaType,omitempty"`
@@ -159,7 +164,8 @@ func SendWebhookWithMessageID(sender, content, chatJID string, isFromMe bool, qu
 	})
 }
 
-// SendWebhookWithMedia sends a message to the webhook endpoint including base64-encoded
+// SendWebhookWithMedia is a compatibility wrapper around sendMessageWebhook,
+// which handleMessage uses directly. It sends a message including base64-encoded
 // image data read from localPath. If localPath is empty or unreadable the webhook is
 // still sent – just without the MediaBase64 field so the text caption is not lost.
 func SendWebhookWithMedia(
@@ -169,25 +175,7 @@ func SendWebhookWithMedia(
 	quotedIsFromMe *bool, mentionedJIDs []string,
 	messageID, mediaType, mimeType, mediaFilename, localPath string,
 ) {
-	if !webhooksEnabled() {
-		return
-	}
-
-	var mediaBase64 string
-	if localPath != "" {
-		info, statErr := os.Stat(localPath)
-		if statErr != nil {
-			fmt.Printf("⚠ Could not stat media file for base64 encoding: %v\n", statErr)
-		} else if info.Size() > maxMediaBase64Bytes {
-			fmt.Printf("⚠ Media file too large for base64 encoding (%d bytes), skipping MediaBase64\n", info.Size())
-		} else if data, err := os.ReadFile(localPath); err == nil {
-			mediaBase64 = base64.StdEncoding.EncodeToString(data)
-		} else {
-			fmt.Printf("⚠ Could not read media file for base64 encoding: %v\n", err)
-		}
-	}
-
-	sendWebhookPayload(WebhookPayload{
+	sendMessageWebhook(WebhookPayload{
 		Sender:          sender,
 		Content:         content,
 		ChatJID:         chatJID,
@@ -201,14 +189,44 @@ func SendWebhookWithMedia(
 		MediaType:       mediaType,
 		MimeType:        mimeType,
 		MediaFilename:   mediaFilename,
-		MediaBase64:     mediaBase64,
-	})
+	}, localPath)
 }
 
-// SendReactionWebhook sends a typed reaction event to the webhook endpoint.
+// sendMessageWebhook sends a message payload. When localPath is set, the file
+// is attached base64-encoded as MediaBase64; an unreadable or oversized file
+// is skipped so the rest of the message is not lost.
+func sendMessageWebhook(payload WebhookPayload, localPath string) {
+	if !webhooksEnabled() {
+		return
+	}
+
+	if localPath != "" {
+		info, statErr := os.Stat(localPath)
+		if statErr != nil {
+			fmt.Printf("⚠ Could not stat media file for base64 encoding: %v\n", statErr)
+		} else if info.Size() > maxMediaBase64Bytes {
+			fmt.Printf("⚠ Media file too large for base64 encoding (%d bytes), skipping MediaBase64\n", info.Size())
+		} else if data, err := os.ReadFile(localPath); err == nil {
+			payload.MediaBase64 = base64.StdEncoding.EncodeToString(data)
+		} else {
+			fmt.Printf("⚠ Could not read media file for base64 encoding: %v\n", err)
+		}
+	}
+
+	sendWebhookPayload(payload)
+}
+
+// SendReactionWebhook sends a typed reaction event to the webhook endpoint. It
+// is a compatibility wrapper; handleMessage adds display names to
+// reactionWebhookPayload and sends it itself.
 func SendReactionWebhook(sender, chatJID string, isFromMe bool, messageID, reactionToMessageID, emoji string) {
+	sendWebhookPayload(reactionWebhookPayload(sender, chatJID, isFromMe, messageID, reactionToMessageID, emoji))
+}
+
+// reactionWebhookPayload builds the typed reaction event sent by SendReactionWebhook.
+func reactionWebhookPayload(sender, chatJID string, isFromMe bool, messageID, reactionToMessageID, emoji string) WebhookPayload {
 	removed := emoji == ""
-	sendWebhookPayload(WebhookPayload{
+	return WebhookPayload{
 		EventType:           "reaction",
 		Sender:              sender,
 		Content:             emoji,
@@ -219,8 +237,9 @@ func SendReactionWebhook(sender, chatJID string, isFromMe bool, messageID, react
 		ReactionToMessageID: reactionToMessageID,
 		ReactionEmoji:       &emoji,
 		ReactionRemoved:     &removed,
-	})
+	}
 }
 
-// In main.go, handleMessage forwards webhooks for messages with text content.
-// It will forward self-sent messages when the env var FORWARD_SELF=true.
+// handleMessage (handlers.go) forwards text, image and reaction messages,
+// with display names, through sendMessageWebhook and sendWebhookPayload.
+// It forwards self-sent messages unless FORWARD_SELF=false.
