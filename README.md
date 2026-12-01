@@ -264,6 +264,8 @@ When webhook forwarding is enabled, inbound reactions are also posted to `WEBHOO
 }
 ```
 
+Message and reaction webhook payloads also carry display names when known: `chatName` (the contact or group name) and `senderName` (the author's address-book name, else the name they set in WhatsApp). Each is omitted when only the number or group ID is known, and `senderName` is omitted for your own messages.
+
 **Natural Language Examples:**
 
 - "React to that message with a thumbs up"
