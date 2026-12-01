@@ -66,16 +66,28 @@ type WebhookPayload struct {
 	// set in WhatsApp (push name).
 	ChatName   string `json:"chatName,omitempty"`
 	SenderName string `json:"senderName,omitempty"`
-	// Media fields - populated when the message contains an image attachment
+	// Media fields - populated for image and audio messages (audio never
+	// carries MediaBase64)
 	MessageID     string `json:"messageId,omitempty"`
 	MediaType     string `json:"mediaType,omitempty"`
 	MimeType      string `json:"mimeType,omitempty"`
 	MediaFilename string `json:"mediaFilename,omitempty"`
 	MediaBase64   string `json:"mediaBase64,omitempty"`
+	// Audio fields - set when MediaType is "audio". VoiceNote tells a
+	// recorded voice note (PTT) from a forwarded audio file.
+	VoiceNote       *bool   `json:"voiceNote,omitempty"`
+	DurationSeconds *uint32 `json:"durationSeconds,omitempty"`
 	// Reaction fields - populated when EventType is "reaction".
 	ReactionToMessageID string  `json:"reactionToMessageId,omitempty"`
 	ReactionEmoji       *string `json:"reactionEmoji,omitempty"`
 	ReactionRemoved     *bool   `json:"reactionRemoved,omitempty"`
+}
+
+// webhookForwardAudio reports whether audio messages (voice notes and audio
+// files) are forwarded, as metadata only. Off by default: existing receivers
+// expect every forwarded message to carry text or an image.
+func webhookForwardAudio() bool {
+	return getEnvBool("WEBHOOK_FORWARD_AUDIO", false)
 }
 
 // webhooksEnabled reports whether webhook processing is enabled. Keep this
@@ -241,5 +253,5 @@ func reactionWebhookPayload(sender, chatJID string, isFromMe bool, messageID, re
 }
 
 // handleMessage (handlers.go) forwards text, image and reaction messages,
-// with display names, through sendMessageWebhook and sendWebhookPayload.
+// and audio metadata when WEBHOOK_FORWARD_AUDIO=true, with display names, through sendMessageWebhook and sendWebhookPayload.
 // It forwards self-sent messages unless FORWARD_SELF=false.

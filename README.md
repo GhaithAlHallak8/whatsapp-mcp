@@ -266,6 +266,8 @@ When webhook forwarding is enabled, inbound reactions are also posted to `WEBHOO
 
 Message and reaction webhook payloads also carry display names when known: `chatName` (the contact or group name) and `senderName` (the author's address-book name, else the name they set in WhatsApp). Each is omitted when only the number or group ID is known, and `senderName` is omitted for your own messages.
 
+With `WEBHOOK_FORWARD_AUDIO=true`, audio messages are also forwarded, as metadata only (no audio bytes): `mediaType: "audio"`, `messageId`, `mimeType`, `mediaFilename` (the bridge's storage name, always `.ogg`; use `mimeType` for the real format), `voiceNote` (`true` for a recorded voice note, `false` for an audio file) and `durationSeconds`. `content` is empty. Fetch the audio with `/api/download` if you need it.
+
 **Natural Language Examples:**
 
 - "React to that message with a thumbs up"
@@ -538,6 +540,7 @@ Copy `.env.example` to `.env` and configure as needed:
 | `WHATSAPP_BRIDGE_PORT` | `8080`                                   | Port for Go bridge REST API                  |
 | `WEBHOOK_URL`          | `http://localhost:8769/whatsapp/webhook` | Webhook for incoming messages                |
 | `WEBHOOK_ENABLED`      | `true`                                   | Set to `false` to disable outbound webhooks  |
+| `WEBHOOK_FORWARD_AUDIO` | `false` | Also forward voice notes and audio files to the webhook, as metadata only (no audio bytes, empty `content`) |
 | `WHATSAPP_AUTO_DOWNLOAD_MEDIA` | `true` | Automatically download incoming media, including webhook image bytes. `false` keeps webhook metadata/text without `mediaBase64` and leaves downloads to `/api/download` (`download_media`); delayed downloads may fail after media expires. Status messages are stored but never auto-downloaded or forwarded |
 | `FORWARD_SELF`         | `true`                                   | Forward messages sent by self                |
 | `WHATSAPP_DB_PATH`     | `../whatsapp-bridge/store/messages.db`   | Path to SQLite database                      |
