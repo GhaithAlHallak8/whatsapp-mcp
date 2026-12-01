@@ -354,11 +354,14 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 	// Send webhook for incoming messages.
 	// Forward self-messages when FORWARD_SELF=true.
 	// Always forward image messages (even without a text caption) so the AI vision
-	// pipeline can analyse the image content.
+	// pipeline can analyse the image content. Audio is forwarded as metadata
+	// only (no bytes) when WEBHOOK_FORWARD_AUDIO=true, and only once stored,
+	// so receivers can fetch it through /api/download.
 	hasText := content != ""
 	hasImage := mediaType == "image"
+	hasAudio := mediaType == "audio" && stored && webhookForwardAudio()
 
-	if shouldForward && (hasText || hasImage) {
+	if shouldForward && (hasText || hasImage || hasAudio) {
 		payload := WebhookPayload{
 			Sender:          sender,
 			Content:         content,
@@ -378,6 +381,14 @@ func handleMessage(client *whatsmeow.Client, messageStore *MessageStore, msg *ev
 			payload.MimeType = imageMimeType
 			payload.MediaFilename = filename
 			localPath = imageDownloadPath
+		} else if hasAudio {
+			audio := unwrapMessageContent(msg.Message).GetAudioMessage()
+			voiceNote, seconds := audio.GetPTT(), audio.GetSeconds()
+			payload.MediaType = mediaType
+			payload.MimeType = audio.GetMimetype()
+			payload.MediaFilename = filename
+			payload.VoiceNote = &voiceNote
+			payload.DurationSeconds = &seconds
 		}
 		sendMessageWebhook(payload, localPath)
 	}
